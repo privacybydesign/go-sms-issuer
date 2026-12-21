@@ -48,6 +48,30 @@ func isAllowedEmbeddedPhone(phone string) bool {
 	return !blockedEmbeddedNetnumberPattern.MatchString(phone)
 }
 
+// allowedCountryPrefixes is the allowlist of E.164 country calling codes we
+// send SMS to: the Netherlands (+31) and Belgium (+32). Every other
+// destination is rejected on both send paths. Introduced to stop SMS pumping
+// towards foreign number ranges.
+var allowedCountryPrefixes = []string{"+31", "+32"}
+
+// blockedSpamRangePattern matches the Dutch mobile range 06 35211 - 06 35247
+// (E.164: +31635211 - +31635247), which was used for SMS pumping.
+var blockedSpamRangePattern = regexp.MustCompile(`^\+316352(1[1-9]|[23]\d|4[0-7])`)
+
+// isAllowedDestination reports whether the global send policy (applied to
+// both the public and the embedded send path) permits sending an SMS to phone.
+func isAllowedDestination(phone string) bool {
+	if blockedSpamRangePattern.MatchString(phone) {
+		return false
+	}
+	for _, prefix := range allowedCountryPrefixes {
+		if strings.HasPrefix(phone, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // same error message bodies as the old Java code
 const ErrorPhoneNumberFormat = "error:phone-number-format"
 const ErrorRateLimit = "error:ratelimit"
@@ -335,6 +359,13 @@ func sendSms(state *ServerState, w http.ResponseWriter, endpoint, ip, phone, lan
 	// SMS backend, so we never attempt to send to a non-E.164 address.
 	if !isValidE164(phone) {
 		respondWithErr(w, http.StatusBadRequest, ErrorPhoneNumberFormat, "phone number is not valid E.164", nil, "endpoint", endpoint, "phone", logging.MaskPhone(phone))
+		return
+	}
+
+	// Country allowlist and blocked spam ranges, checked before the rate
+	// limiter and the SMS backend so blocked traffic costs nothing.
+	if !isAllowedDestination(phone) {
+		respondWithErr(w, http.StatusBadRequest, ErrorPhoneNumberNotAllowed, "phone number not allowed by send policy", nil, "endpoint", endpoint, "phone", logging.MaskPhone(phone))
 		return
 	}
 

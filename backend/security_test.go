@@ -84,6 +84,47 @@ func TestIsAllowedEmbeddedPhone(t *testing.T) {
 	}
 }
 
+func TestIsAllowedDestination(t *testing.T) {
+	allowed := []string{
+		"+31612345678", "+32470123456",
+		// just outside the blocked 0635211-0635247 range
+		"+31635210999", "+31635248000", "+31635100000",
+	}
+	for _, phone := range allowed {
+		require.True(t, isAllowedDestination(phone), "phone %q should be allowed", phone)
+	}
+	blocked := []string{
+		// blocked range boundaries and middle
+		"+31635211000", "+31635219999", "+31635220000", "+31635239999", "+31635240000", "+31635247999",
+		// countries outside the NL/BE allowlist
+		"+4915112345678", "+447911123456", "+16502530000", "+33612345678", "+3",
+	}
+	for _, phone := range blocked {
+		require.False(t, isAllowedDestination(phone), "phone %q should be blocked", phone)
+	}
+}
+
+func TestSendRejectsDisallowedDestinations(t *testing.T) {
+	server := createAndStartTestServer(t, nil, true)
+	defer stopServer(server)
+
+	for _, blocked := range []string{"+31635211000", "+31635247999", "+4915112345678", "+16502530000"} {
+		resp, err := makeSendSmsRequest(blocked, "en", testCaptcha)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "phone %q should be rejected", blocked)
+		body, err := readCompleteBodyToString(resp)
+		require.NoError(t, err)
+		require.Equal(t, ErrorPhoneNumberNotAllowed, body, "phone %q", blocked)
+
+		resp, err = makeEmbeddedSendRequest(blocked, "en")
+		require.NoError(t, err)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "embedded: phone %q should be rejected", blocked)
+		body, err = readCompleteBodyToString(resp)
+		require.NoError(t, err)
+		require.Equal(t, ErrorPhoneNumberNotAllowed, body, "embedded: phone %q", blocked)
+	}
+}
+
 func TestSendRejectsInvalidPhoneNumber(t *testing.T) {
 	server := createAndStartTestServer(t, nil, true)
 	defer stopServer(server)
