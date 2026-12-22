@@ -93,3 +93,18 @@ func TestReadConfigFileRejectsUnknownLogLevel(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigureAttestation(t *testing.T) {
+	var state ServerState
+	require.NoError(t, configureAttestation(&Config{}, &state))
+	require.Nil(t, state.attestationVerifier, "disabled by default")
+
+	require.ErrorContains(t, configureAttestation(&Config{AttestationBackend: "on"}, &state), "attestation_backend")
+
+	// enforcing without a budget for old apps would lock them all out
+	err := configureAttestation(&Config{AttestationBackend: "enforced", StorageType: "memory"}, &ServerState{})
+	require.ErrorContains(t, err, "unattested_limit_per_hour")
+
+	err = configureAttestation(&Config{AttestationBackend: "monitor", StorageType: "memory"}, &ServerState{})
+	require.ErrorContains(t, err, "secret")
+}

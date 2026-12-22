@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"go-sms-issuer/altcha"
+	"go-sms-issuer/attestation"
 	"go-sms-issuer/logging"
 	rate "go-sms-issuer/rate_limiter"
 	redis "go-sms-issuer/redis"
@@ -45,6 +46,11 @@ type Config struct {
 	// absent the endpoint stays captcha-free, so existing configs are unchanged.
 	AltchaBackend string       `json:"altcha_backend,omitempty"`
 	AltchaConfig  AltchaConfig `json:"altcha_config"`
+
+	// AttestationBackend selects the app attestation rollout state for the
+	// embedded endpoint: "disabled" (default), "monitor" or "enforced".
+	AttestationBackend string             `json:"attestation_backend,omitempty"`
+	AttestationConfig  attestation.Config `json:"attestation_config"`
 
 	// TrustedProxies lists CIDR ranges of reverse proxies allowed to set the
 	// X-Real-IP header. When empty, X-Real-IP is never trusted and the
@@ -137,6 +143,11 @@ func main() {
 		turnstileVerifier:     turnstileVerifier,
 		altchaVerifier:        altchaVerifier,
 		trustedProxies:        trustedProxies,
+	}
+
+	if err := configureAttestation(&config, &serverState); err != nil {
+		slog.Error("failed to configure app attestation", "error", err)
+		os.Exit(1)
 	}
 
 	server, err := NewServer(&serverState, config.ServerConfig)
@@ -381,6 +392,59 @@ func createAltchaSeenStore(config *Config) (altcha.SeenStore, error) {
 	default:
 		return nil, fmt.Errorf("%v is not a valid storage type", config.StorageType)
 	}
+}
+
+// configureAttestation sets up app attestation for the embedded endpoint.
+// "monitor" verifies and logs; "enforced" also makes sends without a valid
+// attestation share attestation_config.unattested_limit_per_hour.
+func configureAttestation(config *Config, state *ServerState) error {
+	switch config.AttestationBackend {
+	case "", "disabled":
+		slog.Info("app attestation is disabled for the embedded endpoint")
+		return nil
+	case "monitor":
+	case "enforced":
+		state.attestationEnforced = true
+	default:
+		return fmt.Errorf("invalid attestation_backend %q (want disabled, monitor or enforced)", config.AttestationBackend)
+	}
+
+	limit := config.AttestationConfig.UnattestedLimitPerHour
+	if state.attestationEnforced && limit <= 0 {
+		return errors.New("attestation_config.unattested_limit_per_hour must be positive when attestation_backend is \"enforced\"")
+	}
+
+	seenStore, err := createAltchaSeenStore(config)
+	if err != nil {
+		return err
+	}
+	verifier, err := attestation.New(config.AttestationConfig, seenStore)
+	if err != nil {
+		return err
+	}
+	state.attestationVerifier = verifier
+
+	policy := rate.RateLimitingPolicy{Limit: limit, Window: time.Hour}
+	switch config.StorageType {
+	case "redis":
+		client, err := redis.NewRedisClient(&config.RedisConfig)
+		if err != nil {
+			return err
+		}
+		state.unattestedRateLimiter = rate.NewRedisRateLimiter(client, config.RedisConfig.Namespace+":send-sms", policy)
+	case "redis_sentinel":
+		client, err := redis.NewRedisSentinelClient(&config.RedisSentinelConfig)
+		if err != nil {
+			return err
+		}
+		state.unattestedRateLimiter = rate.NewRedisRateLimiter(client, config.RedisSentinelConfig.Namespace+":send-sms", policy)
+	default: // "memory": createAltchaSeenStore has rejected anything else
+		state.unattestedRateLimiter = rate.NewInMemoryRateLimiter(rate.NewSystemClock(), policy)
+	}
+
+	slog.Info("app attestation is enabled for the embedded endpoint",
+		"state", config.AttestationBackend, "unattested_limit_per_hour", limit)
+	return nil
 }
 
 // parseTrustedProxies parses a list of CIDR strings into IP networks. A bare
