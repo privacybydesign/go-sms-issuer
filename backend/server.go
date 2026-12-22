@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go-sms-issuer/altcha"
+	"go-sms-issuer/attestation"
 	"go-sms-issuer/logging"
 	rate "go-sms-issuer/rate_limiter"
 	turnstile "go-sms-issuer/turnstile"
@@ -28,6 +29,11 @@ import (
 // optionally a captcha token), so 4 KiB is a generous ceiling that still
 // protects against a client streaming an unbounded body to exhaust memory.
 const maxRequestBodyBytes = 4096
+
+// maxEmbeddedSendBodyBytes is the larger cap for the embedded send: an app
+// attestation (a base64 certificate chain or App Attest object) runs to
+// roughly 10 KiB.
+const maxEmbeddedSendBodyBytes = 32 * 1024
 
 // e164Pattern matches an E.164 phone number: a leading '+', a non-zero first
 // digit and up to 15 digits in total. https://en.wikipedia.org/wiki/E.164
@@ -102,6 +108,12 @@ type ServerState struct {
 	verifyCodeRateLimiter *rate.TotalRateLimiter
 	turnstileVerifier     turnstile.TurnStileVerifier
 	altchaVerifier        altcha.Verifier
+	// attestationVerifier is nil when app attestation is disabled. While
+	// attestationEnforced is false it only measures; once true, embedded sends
+	// without a valid attestation share unattestedRateLimiter.
+	attestationVerifier   attestation.Verifier
+	attestationEnforced   bool
+	unattestedRateLimiter rate.RateLimiter
 	// trustedProxies lists the CIDR ranges of reverse proxies we trust to
 	// set the X-Real-IP header. X-Real-IP is only honoured when the direct
 	// peer (RemoteAddr) falls within one of these ranges; otherwise the
@@ -174,6 +186,9 @@ func NewServer(state *ServerState, config ServerConfig) (*Server, error) {
 	router.HandleFunc("/api/embedded/altcha-challenge", func(w http.ResponseWriter, r *http.Request) {
 		handleEmbeddedAltchaChallenge(state, w, r)
 	})
+	router.HandleFunc("/api/embedded/attestation-challenge", func(w http.ResponseWriter, r *http.Request) {
+		handleEmbeddedAttestationChallenge(state, w, r)
+	})
 	router.HandleFunc("/api/embedded/send", func(w http.ResponseWriter, r *http.Request) {
 		handleEmbeddedIssuanceSendSms(state, w, r)
 	})
@@ -214,6 +229,9 @@ type EmbeddedIssuance_SendSmsPayload struct {
 	// Altcha is the base64-encoded ALTCHA solution payload. It is only
 	// consulted when the proof of work is in monitor or enforced mode.
 	Altcha string `json:"altcha"`
+	// Attestation proves the request comes from the real Yivi app on a real
+	// device. Older apps do not send it.
+	Attestation *attestation.Attestation `json:"attestation"`
 }
 
 // handleEmbeddedAltchaChallenge hands out an ALTCHA proof-of-work challenge for
@@ -249,6 +267,24 @@ func handleEmbeddedAltchaChallenge(state *ServerState, w http.ResponseWriter, r 
 	}
 }
 
+// handleEmbeddedAttestationChallenge hands out the one-time challenge an app
+// attestation is bound to. Like the ALTCHA challenge it responds 404 when
+// attestation is disabled, which the client reads as "send without one".
+func handleEmbeddedAttestationChallenge(state *ServerState, w http.ResponseWriter, r *http.Request) {
+	logReceivedRequest(r, getIpAddressForRequest(r, state.trustedProxies))
+
+	if state.attestationVerifier == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	challenge := map[string]string{"challenge": state.attestationVerifier.NewChallenge()}
+	if err := json.NewEncoder(w).Encode(challenge); err != nil {
+		slog.Error("failed to write body to http response", "error", err)
+	}
+}
+
 func handleEmbeddedIssuanceSendSms(state *ServerState, w http.ResponseWriter, r *http.Request) {
 	endpoint := r.URL.Path
 	ip := getIpAddressForRequest(r, state.trustedProxies)
@@ -256,7 +292,7 @@ func handleEmbeddedIssuanceSendSms(state *ServerState, w http.ResponseWriter, r 
 
 	defer closeRequestBody(r)
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxEmbeddedSendBodyBytes)
 	bodyContent, err := io.ReadAll(r.Body)
 
 	if err != nil {
@@ -301,7 +337,22 @@ func handleEmbeddedIssuanceSendSms(state *ServerState, w http.ResponseWriter, r 
 		return
 	}
 
-	sendSms(state, w, endpoint, ip, body.PhoneNumber, body.Language)
+	// App attestation never rejects a send by itself: old apps and devices
+	// that cannot attest must keep working. Under enforcement those sends
+	// share one small budget instead, so a script cannot send in bulk.
+	unattested := false
+	if state.attestationVerifier != nil {
+		platform, err := state.attestationVerifier.Verify(body.Attestation, body.PhoneNumber)
+		if err != nil {
+			unattested = state.attestationEnforced
+			slog.Warn("no valid app attestation",
+				"event", "attestation_miss", "platform", platform, "error", err, "enforced", state.attestationEnforced, "endpoint", endpoint)
+		} else {
+			slog.Info("app attestation verified", "event", "attestation_ok", "platform", platform, "endpoint", endpoint)
+		}
+	}
+
+	sendSms(state, w, endpoint, ip, body.PhoneNumber, body.Language, unattested)
 }
 
 // -----------------------------------------------------------------------------------
@@ -346,15 +397,16 @@ func handleSendSms(state *ServerState, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sendSms(state, w, endpoint, ip, body.PhoneNumber, body.Language)
+	sendSms(state, w, endpoint, ip, body.PhoneNumber, body.Language, false)
 }
 
 // sendSms runs the shared post-captcha pipeline: rate-limit the caller,
 // generate and store a fresh token, build the localized message, send it,
 // and respond 200 on success. Any failure writes the appropriate error
 // response and returns. The captcha check (if any) is the caller's
-// responsibility before invoking this helper.
-func sendSms(state *ServerState, w http.ResponseWriter, endpoint, ip, phone, language string) {
+// responsibility before invoking this helper. unattested marks an embedded
+// send that must fit in the shared budget for sends without app attestation.
+func sendSms(state *ServerState, w http.ResponseWriter, endpoint, ip, phone, language string, unattested bool) {
 	// Reject malformed phone numbers before touching rate limiters or the
 	// SMS backend, so we never attempt to send to a non-E.164 address.
 	if !isValidE164(phone) {
@@ -374,6 +426,21 @@ func sendSms(state *ServerState, w http.ResponseWriter, endpoint, ip, phone, lan
 	if !allow {
 		respondWithRateLimitErr(w, endpoint, ip, phone, timeout)
 		return
+	}
+
+	// Checked last, so only a send that would really cost an SMS uses up the
+	// shared budget.
+	if unattested {
+		allow, timeout, err := state.unattestedRateLimiter.Allow("unattested")
+		if err != nil {
+			// fail closed, like the limiters above
+			allow, timeout = false, 30*time.Minute
+		}
+		if !allow {
+			slog.Warn("rate limit exceeded", "limited_by", "unattested", "retry_after", timeout)
+			respondWithRateLimitErr(w, endpoint, ip, phone, timeout)
+			return
+		}
 	}
 
 	token, err := state.tokenGenerator.GenerateToken()
