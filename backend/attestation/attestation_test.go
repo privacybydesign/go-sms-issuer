@@ -14,12 +14,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"go-sms-issuer/altcha"
 
+	"github.com/fxamacker/cbor"
 	"github.com/stretchr/testify/require"
 )
 
@@ -106,7 +108,14 @@ func TestAndroidRevocation(t *testing.T) {
 
 	// the list as Google serves it, with a hex and a decimal entry
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"entries": {"` + intermediate.SerialNumber.Text(16) + `": {"status": "REVOKED", "reason": "KEY_COMPROMISE"}, "6681152659205225093": {"status": "REVOKED"}}}`))
+		switch r.URL.Path {
+		case "/down":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/empty":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			_, _ = w.Write([]byte(`{"entries": {"` + intermediate.SerialNumber.Text(16) + `": {"status": "REVOKED", "reason": "KEY_COMPROMISE"}, "6681152659205225093": {"status": "REVOKED"}}}`))
+		}
 	}))
 	defer server.Close()
 
@@ -114,6 +123,11 @@ func TestAndroidRevocation(t *testing.T) {
 	v.revoked.serials = nil
 	require.ErrorContains(t, v.verifyAndroid(chain, challenge), "not loaded yet")
 	require.NoError(t, v.revoked.fetch(server.URL))
+	require.ErrorContains(t, v.verifyAndroid(chain, challenge), "is revoked")
+
+	// a failed refresh keeps the list we have
+	require.Error(t, v.revoked.fetch(server.URL+"/down"))
+	require.Error(t, v.revoked.fetch(server.URL+"/empty"))
 	require.ErrorContains(t, v.verifyAndroid(chain, challenge), "is revoked")
 
 	decimal, _ := new(big.Int).SetString("6681152659205225093", 10)
@@ -230,6 +244,111 @@ func TestAndroidRejectsForgedCertificateBelowAttestedKey(t *testing.T) {
 
 	err := v.verifyAndroid(append([][]byte{forged.Raw}, honestChain...), []byte("c"))
 	require.ErrorContains(t, err, "want 3")
+}
+
+func TestAndroidRejectsMalformedChains(t *testing.T) {
+	v := newTestVerifier(t, ourConfig(), time.Now())
+	// leaf, attestation key, intermediate, root
+	chain, _, _ := newFakeDevice(t, v).attest(attested{challenge: []byte("c"), level: 1, locked: true, pkg: testPackage})
+	require.NoError(t, v.verifyAndroid(chain, []byte("c")))
+
+	otherRoot := newTestVerifier(t, ourConfig(), time.Now())
+	newFakeDevice(t, otherRoot)
+
+	tests := []struct {
+		name    string
+		chain   [][]byte
+		v       *DeviceVerifier
+		wantErr string
+	}{
+		{"no certificates", nil, v, "empty"},
+		{"not a certificate", [][]byte{[]byte("junk")}, v, "certificate 0"},
+		{"only the root", chain[3:], v, "only a root"},
+		{"attestation key left out", [][]byte{chain[0], chain[2], chain[3]}, v, "want 3"},
+		{"wrong order", [][]byte{chain[1], chain[0], chain[2], chain[3]}, v, "not signed by"},
+		{"root we do not trust", chain, otherRoot, "does not lead to a Google attestation root"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorContains(t, tt.v.verifyAndroid(tt.chain, []byte("c")), tt.wantErr)
+		})
+	}
+}
+
+// fakeAppAttest builds an attestation object the way App Attest does, under a
+// test root, so tests can change what a real one never lets you change. edit
+// gets the authenticator data before it is signed for.
+func fakeAppAttest(t *testing.T, v *DeviceVerifier, appID string, clientDataHash []byte, edit func(authData []byte)) []byte {
+	t.Helper()
+	root, rootKey := issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: "test root"}, IsCA: true, BasicConstraintsValid: true}, nil, nil)
+	v.appleRoots = x509.NewCertPool()
+	v.appleRoots.AddCert(root)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	point, err := key.PublicKey.Bytes()
+	require.NoError(t, err)
+	keyID := sha256.Sum256(point)
+	appHash := sha256.Sum256([]byte(appID))
+
+	// rpIdHash | flags | counter | aaguid | credIdLen | credId
+	authData := slices.Concat(appHash[:], []byte{0x40}, make([]byte, 4), []byte(appAttestAAGUID), []byte{0, 32}, keyID[:])
+	edit(authData)
+
+	nonce := sha256.Sum256(slices.Concat(authData, clientDataHash))
+	extension, err := asn1.Marshal(struct {
+		Nonce []byte `asn1:"explicit,tag:1"`
+	}{nonce[:]})
+	require.NoError(t, err)
+	credCert, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber:    big.NewInt(1),
+		NotAfter:        date("2100-01-01"),
+		ExtraExtensions: []pkix.Extension{{Id: oidAppAttestNonce, Value: extension}},
+	}, root, &key.PublicKey, rootKey)
+	require.NoError(t, err)
+
+	object, err := cbor.Marshal(map[string]any{
+		"fmt":      "apple-appattest",
+		"attStmt":  map[string]any{"x5c": [][]byte{credCert}},
+		"authData": authData,
+	}, cbor.EncOptions{})
+	require.NoError(t, err)
+	return object
+}
+
+func TestIOSAuthenticatorDataChecks(t *testing.T) {
+	const appID = "TEAMID1234.app.example"
+	hash := []byte("client data hash")
+	tests := []struct {
+		name    string
+		edit    func(authData []byte)
+		wantErr string // empty means the attestation is accepted
+	}{
+		{"untouched", func([]byte) {}, ""},
+		{"development environment", func(ad []byte) { copy(ad[37:], "appattestdevelop") }, "not a production App Attest key"},
+		{"key used before", func(ad []byte) { ad[36] = 1 }, "used before"},
+		{"another key", func(ad []byte) { ad[60] ^= 1 }, "credential id"},
+		{"another app", func(ad []byte) { ad[0] ^= 1 }, "app id is not ours"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newTestVerifier(t, Config{IOSAppIDs: []string{appID}}, time.Now())
+			err := v.verifyIOS(fakeAppAttest(t, v, appID, hash, tt.edit), hash)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tt.wantErr)
+			}
+		})
+	}
+
+	// and through the front door, bound to a challenge and phone number
+	v := newTestVerifier(t, Config{IOSAppIDs: []string{appID}}, time.Now())
+	challenge := v.NewChallenge()
+	bound := sha256.Sum256([]byte(challenge + testPhone))
+	platform, err := v.Verify(&Attestation{Challenge: challenge, IOSAttestation: fakeAppAttest(t, v, appID, bound[:], func([]byte) {})}, testPhone)
+	require.NoError(t, err)
+	require.Equal(t, "ios", platform)
 }
 
 func TestIOSAppleSample(t *testing.T) {
