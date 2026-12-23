@@ -1,6 +1,7 @@
 package attestation
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"net/http"
@@ -172,10 +174,12 @@ type attested struct {
 	level     asn1.Enumerated
 	locked    bool
 	pkg       string
+	bootState asn1.Enumerated
+	bootKey   []byte
 }
 
 func (a attested) extension(t *testing.T) pkix.Extension {
-	rot, err := asn1.Marshal(rootOfTrust{DeviceLocked: a.locked})
+	rot, err := asn1.Marshal(rootOfTrust{VerifiedBootKey: a.bootKey, DeviceLocked: a.locked, VerifiedBootState: a.bootState})
 	require.NoError(t, err)
 	digest, _ := new(big.Int).SetString(testDigest, 16)
 	app, err := asn1.Marshal(applicationID{
@@ -227,6 +231,33 @@ func TestAndroidKeyDescriptionChecks(t *testing.T) {
 	unlocked.locked = false
 	chain, _, _ = device.attest(unlocked)
 	require.ErrorContains(t, v.verifyAndroid(chain, []byte("c")), "bootloader is unlocked")
+}
+
+// An alternative OS such as GrapheneOS boots from a locked bootloader with its
+// own key, which the device reports as "self-signed" next to that key.
+func TestAndroidAcceptsListedVerifiedBootKeys(t *testing.T) {
+	bootKey := bytes.Repeat([]byte{0xab}, 32)
+	cfg := ourConfig()
+	cfg.AndroidVerifiedBootKeys = []string{hex.EncodeToString(bootKey)}
+	v := newTestVerifier(t, cfg, time.Now())
+	device := newFakeDevice(t, v)
+	listed := attested{challenge: []byte("c"), level: 1, locked: true, pkg: testPackage, bootState: 1, bootKey: bootKey}
+
+	chain, _, _ := device.attest(listed)
+	require.NoError(t, v.verifyAndroid(chain, []byte("c")))
+
+	for name, change := range map[string]func(*attested){
+		"another key":         func(a *attested) { a.bootKey = bytes.Repeat([]byte{0xcd}, 32) },
+		"unlocked bootloader": func(a *attested) { a.locked = false },
+		"unverified OS":       func(a *attested) { a.bootState = 2 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := listed
+			change(&a)
+			chain, _, _ := device.attest(a)
+			require.ErrorContains(t, v.verifyAndroid(chain, []byte("c")), "OS is not verified")
+		})
+	}
 }
 
 // The classic bypass: attest a key on a device you control (rooted, or just
@@ -415,4 +446,6 @@ func TestNewVerifierValidatesConfig(t *testing.T) {
 	require.ErrorContains(t, err, "secret")
 	_, err = newVerifier(Config{Secret: "s", AndroidSigningCertSha256: []string{"not hex"}}, nil)
 	require.ErrorContains(t, err, "android_signing_cert_sha256")
+	_, err = newVerifier(Config{Secret: "s", AndroidVerifiedBootKeys: []string{"abcd"}}, nil)
+	require.ErrorContains(t, err, "android_verified_boot_keys")
 }

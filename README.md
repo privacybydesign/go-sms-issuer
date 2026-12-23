@@ -165,6 +165,7 @@ or iOS App Attest. It is disabled by default.
     "secret": "<long random string>",
     "android_package_names": ["org.irmacard.cardemu"],
     "android_signing_cert_sha256": ["<hex SHA-256 of each signing certificate>"],
+    "android_verified_boot_keys": ["<hex verified boot key of each other OS to accept>"],
     "ios_app_ids": ["<team id>.<bundle id>"],
     "unattested_limit_per_hour": 20
 }
@@ -205,3 +206,15 @@ device must have a locked bootloader and a verified OS, and no certificate in
 the chain may be on Google's revocation list, which the issuer fetches from
 `android.googleapis.com` (Android attestations fail until the first fetch). On
 iOS only the production App Attest environment is accepted.
+
+A verified OS is the device maker's own, or another OS whose verified boot key
+is listed in `android_verified_boot_keys`: the device then reports a locked
+bootloader with boot state "self-signed" and that key. Without an entry such
+devices count as unattested. Each OS has one key per supported device, so add
+the new key when it starts supporting a device:
+
+- GrapheneOS: <https://grapheneos.org/attestation.json> (see its
+  [attestation compatibility guide](https://grapheneos.org/articles/attestation-compatibility-guide)).
+- CalyxOS: the "AVB Boot Fingerprint" column on
+  <https://calyxos.org/install/verify/>. Only the full 64-character values can
+  be listed; the short ones (Motorola, older Pixels) are not the whole key hash.

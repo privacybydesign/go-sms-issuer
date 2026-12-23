@@ -37,7 +37,7 @@ type keyDescription struct {
 type rootOfTrust struct {
 	VerifiedBootKey   []byte
 	DeviceLocked      bool
-	VerifiedBootState asn1.Enumerated // 0 is verified
+	VerifiedBootState asn1.Enumerated // 0 verified, 1 self-signed
 }
 
 type applicationID struct {
@@ -80,7 +80,12 @@ func (v *DeviceVerifier) verifyAndroid(chain [][]byte, challenge []byte) error {
 	if err := authorization(kd.HardwareEnforced, tagRootOfTrust, &rot); err != nil {
 		return fmt.Errorf("root of trust: %w", err)
 	}
-	if !rot.DeviceLocked || rot.VerifiedBootState != 0 {
+	// A locked bootloader only boots an OS signed with the key it reports:
+	// the device maker's (verified), or one the owner installed (self-signed),
+	// which we accept for the operating systems listed in the config.
+	trustedOS := rot.VerifiedBootState == 0 ||
+		rot.VerifiedBootState == 1 && slices.Contains(v.androidBootKeys, string(rot.VerifiedBootKey))
+	if !rot.DeviceLocked || !trustedOS {
 		return errors.New("bootloader is unlocked or the OS is not verified")
 	}
 
