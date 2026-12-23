@@ -45,6 +45,10 @@ type Config struct {
 	// Android builds. List every signing certificate in use (Play, F-Droid).
 	AndroidPackageNames      []string `json:"android_package_names"`
 	AndroidSigningCertSha256 []string `json:"android_signing_cert_sha256"`
+	// AndroidVerifiedBootKeys (hex SHA-256) are the verified boot keys of
+	// other operating systems we accept on a locked bootloader, such as
+	// GrapheneOS. The device maker's own OS needs no entry.
+	AndroidVerifiedBootKeys []string `json:"android_verified_boot_keys"`
 	// IOSAppIDs are "<team id>.<bundle id>".
 	IOSAppIDs []string `json:"ios_app_ids"`
 	// UnattestedLimitPerHour is the number of SMS per hour that all requests
@@ -90,6 +94,7 @@ type DeviceVerifier struct {
 	appleRoots      *x509.CertPool
 	androidPackages []string
 	androidDigests  []string // raw SHA-256 bytes, as string for comparison
+	androidBootKeys []string // same
 	iosAppIDHashes  [][32]byte
 	revoked         revocations
 	now             func() time.Time
@@ -127,18 +132,31 @@ func newVerifier(cfg Config, seen SeenStore) (*DeviceVerifier, error) {
 	if len(v.androidRoots) == 0 || !v.appleRoots.AppendCertsFromPEM(appleRootPEM) {
 		return nil, errors.New("failed to load embedded attestation roots")
 	}
-	for _, digest := range cfg.AndroidSigningCertSha256 {
-		// accept keytool's colon-separated fingerprints too
-		raw, err := hex.DecodeString(strings.ReplaceAll(digest, ":", ""))
-		if err != nil || len(raw) != sha256.Size {
-			return nil, fmt.Errorf("android_signing_cert_sha256 %q is not a hex SHA-256 digest", digest)
-		}
-		v.androidDigests = append(v.androidDigests, string(raw))
+	var err error
+	if v.androidDigests, err = sha256List("android_signing_cert_sha256", cfg.AndroidSigningCertSha256); err != nil {
+		return nil, err
+	}
+	if v.androidBootKeys, err = sha256List("android_verified_boot_keys", cfg.AndroidVerifiedBootKeys); err != nil {
+		return nil, err
 	}
 	for _, appID := range cfg.IOSAppIDs {
 		v.iosAppIDHashes = append(v.iosAppIDHashes, sha256.Sum256([]byte(appID)))
 	}
 	return v, nil
+}
+
+// sha256List decodes hex SHA-256 values from the config, with or without
+// keytool's colons, into raw bytes kept as strings for comparison.
+func sha256List(field string, values []string) ([]string, error) {
+	var out []string
+	for _, value := range values {
+		raw, err := hex.DecodeString(strings.ReplaceAll(value, ":", ""))
+		if err != nil || len(raw) != sha256.Size {
+			return nil, fmt.Errorf("%s %q is not a hex SHA-256 digest", field, value)
+		}
+		out = append(out, string(raw))
+	}
+	return out, nil
 }
 
 // NewChallenge returns expiry (8 bytes) + random (16) + HMAC over both,
