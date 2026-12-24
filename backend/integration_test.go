@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go-sms-issuer/altcha"
+	"go-sms-issuer/attestation"
 	rate "go-sms-issuer/rate_limiter"
 	turnstile "go-sms-issuer/turnstile"
 
@@ -330,6 +331,91 @@ func solveAltchaChallenge(t *testing.T) string {
 }
 
 // ------------------------------------------------------------------------
+// Embedded issuance app attestation
+
+// stubAttestation accepts any attestation that is present; the real checks
+// are tested in the attestation package.
+type stubAttestation struct{}
+
+func (stubAttestation) NewChallenge() string { return "stub-challenge" }
+
+func (stubAttestation) Verify(a *attestation.Attestation, phone string) (string, error) {
+	if a == nil {
+		return "none", attestation.ErrMissing
+	}
+	return "android", nil
+}
+
+func withAttestation(enforced bool, unattestedPerHour int) func(*ServerState) {
+	return func(state *ServerState) {
+		state.attestationVerifier = stubAttestation{}
+		state.attestationEnforced = enforced
+		state.unattestedRateLimiter = rate.NewInMemoryRateLimiter(rate.NewSystemClock(),
+			rate.RateLimitingPolicy{Limit: unattestedPerHour, Window: time.Hour})
+	}
+}
+
+// embeddedSendStatus posts to the embedded endpoint, with an attestation the
+// size of a real one when attested is set.
+func embeddedSendStatus(t *testing.T, phone string, attested bool) int {
+	t.Helper()
+	payload := EmbeddedIssuance_SendSmsPayload{PhoneNumber: phone, Language: "en"}
+	if attested {
+		payload.Attestation = &attestation.Attestation{Challenge: "stub-challenge", AndroidCertChain: [][]byte{make([]byte, 6000)}}
+	}
+	body, err := json.Marshal(payload)
+	require.NoError(t, err)
+	resp, err := http.Post("http://localhost:8081/api/embedded/send", "application/json", bytes.NewBuffer(body))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	return resp.StatusCode
+}
+
+func TestEmbeddedAttestationChallenge(t *testing.T) {
+	server := createAndStartTestServer(t, nil, true)
+	resp, err := http.Get("http://localhost:8081/api/embedded/attestation-challenge")
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusNotFound, resp.StatusCode, "disabled")
+	stopServer(server)
+
+	server = createAndStartTestServerWith(t, nil, true, withAttestation(false, 1))
+	defer stopServer(server)
+	resp, err = http.Get("http://localhost:8081/api/embedded/attestation-challenge")
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var body map[string]string
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	require.Equal(t, "stub-challenge", body["challenge"])
+}
+
+func TestEmbeddedAttestationMonitorRefusesNothing(t *testing.T) {
+	server := createAndStartTestServerWith(t, nil, true, withAttestation(false, 1))
+	defer stopServer(server)
+
+	for _, phone := range []string{"+31612345671", "+31612345672", "+31612345673"} {
+		require.Equal(t, http.StatusOK, embeddedSendStatus(t, phone, false))
+	}
+}
+
+func TestEmbeddedAttestationEnforcedCapsUnattestedSends(t *testing.T) {
+	server := createAndStartTestServerWith(t, nil, true, withAttestation(true, 2))
+	defer stopServer(server)
+
+	// a send that is refused anyway does not use up the shared budget
+	require.Equal(t, http.StatusBadRequest, embeddedSendStatus(t, "+4915112345678", false))
+
+	require.Equal(t, http.StatusOK, embeddedSendStatus(t, "+31612345671", false))
+	require.Equal(t, http.StatusOK, embeddedSendStatus(t, "+31612345672", false))
+	require.Equal(t, http.StatusTooManyRequests, embeddedSendStatus(t, "+31612345673", false))
+
+	// attested sends are not affected by the exhausted budget
+	require.Equal(t, http.StatusOK, embeddedSendStatus(t, "+31612345674", true))
+	require.Equal(t, http.StatusOK, embeddedSendStatus(t, "+31612345675", true))
+}
+
+// ------------------------------------------------------------------------
 
 func readCompleteBodyToString(r *http.Response) (string, error) {
 	bytes, err := io.ReadAll(r.Body)
@@ -382,6 +468,12 @@ func (m *mockJwtCreator) CreateJwt(phone string) (string, error) {
 }
 
 func createAndStartTestServer(t *testing.T, smsChan *chan smsMessage, turnstileSuccess bool, altchaVerifiers ...altcha.Verifier) *Server {
+	return createAndStartTestServerWith(t, smsChan, turnstileSuccess, nil, altchaVerifiers...)
+}
+
+// createAndStartTestServerWith lets a test adjust the server state before the
+// server starts.
+func createAndStartTestServerWith(t *testing.T, smsChan *chan smsMessage, turnstileSuccess bool, configure func(*ServerState), altchaVerifiers ...altcha.Verifier) *Server {
 	smsSender := newMockSmsSender(smsChan)
 
 	turnstileVerifier := NewMockTurnStileVerifier(turnstileSuccess)
@@ -432,6 +524,9 @@ func createAndStartTestServer(t *testing.T, smsChan *chan smsMessage, turnstileS
 		),
 		turnstileVerifier: turnstileVerifier,
 		altchaVerifier:    altchaVerifier,
+	}
+	if configure != nil {
+		configure(&state)
 	}
 
 	config := ServerConfig{
