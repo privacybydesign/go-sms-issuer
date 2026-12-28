@@ -511,3 +511,25 @@ func TestIOSChecksNoSignatureWithUnverifiedKey(t *testing.T) {
 	err = v.verifyIOS(object, nil)
 	require.ErrorContains(t, err, "intermediate")
 }
+
+func TestIOSLimitsCertificateCount(t *testing.T) {
+	encoded, err := os.ReadFile("testdata/apple-attestation.b64")
+	require.NoError(t, err)
+	attestation, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(encoded)))
+	require.NoError(t, err)
+	var sample struct {
+		AttStmt struct {
+			X5c [][]byte `cbor:"x5c"`
+		} `cbor:"attStmt"`
+	}
+	require.NoError(t, cbor.Unmarshal(attestation, &sample))
+	chain := sample.AttStmt.X5c
+	require.Len(t, chain, 2)
+	chain = append(chain, slices.Repeat(chain[1:], 150)...)
+	object, err := cbor.Marshal(map[string]any{
+		"fmt": "apple-appattest", "attStmt": map[string]any{"x5c": chain}, "authData": []byte{},
+	}, cbor.EncOptions{})
+	require.NoError(t, err)
+	v := newTestVerifier(t, ourConfig(), date("2026-04-21"))
+	require.ErrorContains(t, v.verifyIOS(object, nil), "want at most 2")
+}

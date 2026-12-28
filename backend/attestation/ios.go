@@ -37,6 +37,11 @@ func (v *DeviceVerifier) verifyIOS(attestation, clientDataHash []byte) error {
 	if obj.Fmt != "apple-appattest" {
 		return fmt.Errorf("unexpected attestation format %q", obj.Fmt)
 	}
+	// Apple sends the credential certificate and one intermediate. Each extra
+	// one costs a signature check, before any rate limit.
+	if n := len(obj.AttStmt.X5c); n > 2 {
+		return fmt.Errorf("x5c has %d certificates, want at most 2", n)
+	}
 	certs, err := parseChain(obj.AttStmt.X5c)
 	if err != nil {
 		return err
