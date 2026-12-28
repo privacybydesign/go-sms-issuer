@@ -41,16 +41,22 @@ func (v *DeviceVerifier) verifyIOS(attestation, clientDataHash []byte) error {
 	if err != nil {
 		return err
 	}
+	opts := x509.VerifyOptions{
+		Roots:       v.appleRoots,
+		CurrentTime: v.now(),
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	}
+	// Apple's intermediates are signed by the root. Check that before their keys
+	// are used: a huge RSA key from the request costs seconds of CPU.
 	intermediates := x509.NewCertPool()
 	for _, cert := range certs[1:] {
+		if _, err := cert.Verify(opts); err != nil {
+			return fmt.Errorf("intermediate certificate: %w", err)
+		}
 		intermediates.AddCert(cert)
 	}
-	if _, err := certs[0].Verify(x509.VerifyOptions{
-		Roots:         v.appleRoots,
-		Intermediates: intermediates,
-		CurrentTime:   v.now(),
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-	}); err != nil {
+	opts.Intermediates = intermediates
+	if _, err := certs[0].Verify(opts); err != nil {
 		return err
 	}
 

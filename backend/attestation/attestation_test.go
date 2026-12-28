@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -65,6 +66,7 @@ func loadChain(t *testing.T, name string) [][]byte {
 // X.509 parsers disagreeing with what phones actually produce.
 func TestAndroidRealChains(t *testing.T) {
 	sonyChallenge, _ := base64.StdEncoding.DecodeString("Pq/k1d0AkN5aQrQytCSBr1zimWNlayWExZpJLeFtAMk=")
+	lockedChallenge, _ := base64.StdEncoding.DecodeString("AZsRWhf98ms3EwlGcIDQrsG1oMHGp6M1C5IFYGWfp5uXohp1Gpv58DEyO5klNhncxMMaSoq6AzUAYyFiDyxws+gPDFBPZHS19IeJj+WHfPLZ18LNJV4jX6c=")
 	pixel9 := Config{AndroidPackageNames: []string{"com.google.android.attestation"}, AndroidSigningCertSha256: []string{googleDigest}}
 	pixel9Challenge := "d688d763-6118-4ca6-94b2-e6cd9ed7e4e4"
 	collector := Config{AndroidPackageNames: []string{"com.google.wireless.android.security.attestationverifier.collector"}, AndroidSigningCertSha256: []string{googleDigest}}
@@ -81,6 +83,10 @@ func TestAndroidRealChains(t *testing.T) {
 		{"expired factory chain", "sony-factory", string(sonyChallenge), Config{
 			AndroidPackageNames:      []string{"com.android.vending"},
 			AndroidSigningCertSha256: []string{"F0:FD:6C:5B:41:0F:25:CB:25:C3:B5:33:46:C8:97:2F:AE:30:F8:EE:74:11:DF:91:04:80:AD:6B:2D:60:DB:83"},
+		}, "2026-12-21", ""},
+		{"locked encoded as 0x01", "device-locked-0x01", string(lockedChallenge), Config{
+			AndroidPackageNames:      []string{"com.google.android.apps.photos"},
+			AndroidSigningCertSha256: []string{"3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a"},
 		}, "2026-12-21", ""},
 		{"expired remotely provisioned chain", "pixel9-rkp", pixel9Challenge, pixel9, "2026-12-21", "not valid now"},
 		{"other challenge", "pixel9-rkp", "something else", pixel9, "2025-09-26", "does not match"},
@@ -179,7 +185,11 @@ type attested struct {
 }
 
 func (a attested) extension(t *testing.T) pkix.Extension {
-	rot, err := asn1.Marshal(rootOfTrust{VerifiedBootKey: a.bootKey, DeviceLocked: a.locked, VerifiedBootState: a.bootState})
+	locked := asn1.RawValue{Tag: asn1.TagBoolean, Bytes: []byte{0}}
+	if a.locked {
+		locked.Bytes = []byte{0xff}
+	}
+	rot, err := asn1.Marshal(rootOfTrust{VerifiedBootKey: a.bootKey, DeviceLocked: locked, VerifiedBootState: a.bootState})
 	require.NoError(t, err)
 	digest, _ := new(big.Int).SetString(testDigest, 16)
 	app, err := asn1.Marshal(applicationID{
@@ -448,4 +458,56 @@ func TestNewVerifierValidatesConfig(t *testing.T) {
 	require.ErrorContains(t, err, "android_signing_cert_sha256")
 	_, err = newVerifier(Config{Secret: "s", AndroidVerifiedBootKeys: []string{"abcd"}}, nil)
 	require.ErrorContains(t, err, "android_verified_boot_keys")
+}
+
+// hugeKeyPair returns a certificate with a 400,000-bit RSA key and a leaf that
+// claims to be signed by it. Checking that signature costs seconds of CPU.
+func hugeKeyPair(t *testing.T) (leaf, parent []byte) {
+	t.Helper()
+	modulus := make([]byte, 50000)
+	_, _ = rand.Read(modulus)
+	modulus[0] |= 0x80
+	modulus[len(modulus)-1] |= 1
+	name := pkix.Name{CommonName: "huge"}
+
+	signer, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	parentTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: name, NotAfter: date("2100-01-01"), IsCA: true, BasicConstraintsValid: true}
+	parent, err = x509.CreateCertificate(rand.Reader, parentTmpl, &x509.Certificate{Subject: pkix.Name{CommonName: "top"}}, &rsa.PublicKey{N: new(big.Int).SetBytes(modulus), E: 1<<31 - 1}, signer)
+	require.NoError(t, err)
+
+	leaf, err = x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: date("2100-01-01")}, &x509.Certificate{Subject: name}, &signer.PublicKey, signer)
+	require.NoError(t, err)
+	var outer struct {
+		TBS, Alg  asn1.RawValue
+		Signature asn1.BitString
+	}
+	_, err = asn1.Unmarshal(leaf, &outer)
+	require.NoError(t, err)
+	modulus[0] = 0 // below the modulus, or it is refused right away
+	outer.Signature = asn1.BitString{Bytes: modulus, BitLength: 8 * len(modulus)}
+	leaf, err = asn1.Marshal(outer)
+	require.NoError(t, err)
+	return leaf, parent
+}
+
+func TestAndroidChecksNoSignatureWithUnverifiedKey(t *testing.T) {
+	leaf, parent := hugeKeyPair(t)
+	top, _ := issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: "top", SerialNumber: "1"}}, nil, nil)
+	other, _ := issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: "other"}}, nil, nil)
+	v := newTestVerifier(t, ourConfig(), date("2026-12-21"))
+	err := v.verifyAndroid([][]byte{leaf, parent, top.Raw, other.Raw}, nil)
+	// the top certificate is refused before the huge key is ever used
+	require.ErrorContains(t, err, "does not lead to a Google attestation root")
+}
+
+func TestIOSChecksNoSignatureWithUnverifiedKey(t *testing.T) {
+	leaf, parent := hugeKeyPair(t)
+	object, err := cbor.Marshal(map[string]any{
+		"fmt": "apple-appattest", "attStmt": map[string]any{"x5c": [][]byte{leaf, parent}}, "authData": []byte{},
+	}, cbor.EncOptions{})
+	require.NoError(t, err)
+	v := newTestVerifier(t, ourConfig(), date("2026-12-21"))
+	err = v.verifyIOS(object, nil)
+	require.ErrorContains(t, err, "intermediate")
 }

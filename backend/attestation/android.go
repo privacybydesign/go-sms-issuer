@@ -36,7 +36,7 @@ type keyDescription struct {
 
 type rootOfTrust struct {
 	VerifiedBootKey   []byte
-	DeviceLocked      bool
+	DeviceLocked      asn1.RawValue   // BOOLEAN; some phones encode true as 0x01, which Go refuses to read as a bool
 	VerifiedBootState asn1.Enumerated // 0 verified, 1 self-signed
 }
 
@@ -85,7 +85,9 @@ func (v *DeviceVerifier) verifyAndroid(chain [][]byte, challenge []byte) error {
 	// which we accept for the operating systems listed in the config.
 	trustedOS := rot.VerifiedBootState == 0 ||
 		rot.VerifiedBootState == 1 && slices.Contains(v.androidBootKeys, string(rot.VerifiedBootKey))
-	if !rot.DeviceLocked || !trustedOS {
+	locked := rot.DeviceLocked.Class == asn1.ClassUniversal && rot.DeviceLocked.Tag == asn1.TagBoolean &&
+		len(rot.DeviceLocked.Bytes) == 1 && rot.DeviceLocked.Bytes[0] != 0
+	if !locked || !trustedOS {
 		return errors.New("bootloader is unlocked or the OS is not verified")
 	}
 
@@ -147,7 +149,10 @@ func (v *DeviceVerifier) verifyAndroidChain(certs []*x509.Certificate) error {
 	}
 
 	now := v.now()
-	for i, cert := range certs {
+	// From the root down, so no signature is checked with a key that is not
+	// verified yet: a huge RSA key from the request costs seconds of CPU.
+	for i := len(certs) - 1; i >= 0; i-- {
+		cert := certs[i]
 		if i == len(certs)-1 {
 			if !slices.ContainsFunc(v.androidRoots, func(root *x509.Certificate) bool { return signedBy(cert, root) }) {
 				return errors.New("chain does not lead to a Google attestation root")
