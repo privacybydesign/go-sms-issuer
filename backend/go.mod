@@ -5,6 +5,7 @@ go 1.26.12
 require (
 	github.com/alicebob/miniredis/v2 v2.38.0
 	github.com/altcha-org/altcha-lib-go/v2 v2.0.0-20260715060947-e164166bd0a0
+	github.com/fxamacker/cbor v1.5.1
 	github.com/golang-jwt/jwt/v4 v4.5.2
 	github.com/gorilla/mux v1.8.1
 	github.com/privacybydesign/irmago v1.1.1
@@ -26,7 +27,6 @@ require (
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
 	github.com/edsrzf/mmap-go v1.1.0 // indirect
 	github.com/eknkc/basex v1.0.1 // indirect
-	github.com/fxamacker/cbor v1.5.1 // indirect
 	github.com/go-co-op/gocron v1.37.0 // indirect
 	github.com/go-errors/errors v1.5.1 // indirect
 	github.com/go-sql-driver/mysql v1.8.1 // indirect
