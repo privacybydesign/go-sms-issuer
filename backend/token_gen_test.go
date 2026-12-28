@@ -3,7 +3,6 @@ package main
 import (
 	"strings"
 	"testing"
-	"unicode"
 
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +18,7 @@ func countDigits(s string) int {
 }
 
 func isAllowedChar(r rune) bool {
-	return (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+	return strings.ContainsRune("ABCDEFGHJKMNPQRSTUVWXYZ23456789", r)
 }
 
 func TestGenerateToken_Properties(t *testing.T) {
@@ -39,10 +38,6 @@ func TestGenerateToken_Properties(t *testing.T) {
 		for _, r := range token {
 			if !isAllowedChar(r) {
 				t.Fatalf("token contains invalid character %q in %q", string(r), token)
-			}
-			// Ensure uppercase only
-			if unicode.IsLetter(r) && !strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZ", r) {
-				t.Fatalf("token contains non-uppercase letter %q in %q", string(r), token)
 			}
 		}
 

@@ -42,8 +42,9 @@ func cryptoShuffle[T any](s []T) error {
 
 func (tg *RandomTokenGenerator) GenerateToken() (string, error) {
 	const (
-		letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-		digits  = "0123456789"
+		// Without 0, O, 1, I and L: users type these codes over and mix those up.
+		letters = "ABCDEFGHJKMNPQRSTUVWXYZ"
+		digits  = "23456789"
 		length  = 6
 	)
 	token := make([]byte, length)
