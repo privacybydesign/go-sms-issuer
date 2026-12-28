@@ -157,7 +157,8 @@ error fails closed (the send is rejected).
 
 App attestation proves that an embedded send comes from the real Yivi app on a
 real device: Android hardware key attestation (no Google Play services needed)
-or iOS App Attest. It is disabled by default.
+or iOS App Attest. It is disabled by default. The check itself is the shared module
+[go-app-attestation](https://github.com/privacybydesign/go-app-attestation).
 
 ```json
 "attestation_backend": "monitor",
