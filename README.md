@@ -219,3 +219,29 @@ the new key when it starts supporting a device:
 - CalyxOS: the "AVB Boot Fingerprint" column on
   <https://calyxos.org/install/verify/>. Only the full 64-character values can
   be listed; the short ones (Motorola, older Pixels) are not the whole key hash.
+
+#### Testing with a debug build
+
+A debug build of the Yivi app can pass the check on staging. Never add a debug
+certificate to the production config: whoever holds that key can then pass off
+their own build as the real app.
+
+1. Get the SHA-256 of your own debug certificate and add it to
+   `android_signing_cert_sha256` in the staging config:
+
+   ```bash
+   keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep SHA256:
+   ```
+
+2. Run the app on a real phone with a locked bootloader (an emulator never
+   passes), from `yivi_app` in irmamobile: `flutter run --flavor alpha`. The
+   package `org.irmacard.cardemu.alpha` must be in `android_package_names`.
+3. Add a phone number through the staging scheme (`pbdf-staging`). The `pbdf`
+   scheme sends the request to production.
+4. Look for `event=attestation_ok` in the issuer's log. In `monitor` the SMS
+   arrives either way; `event=attestation_miss` gives the reason.
+
+On iOS a debug build gets a development App Attest key, which the issuer
+refuses. Set the entitlement
+`com.apple.developer.devicecheck.appattest-environment` to `production` in your
+local `Runner.entitlements`, and list the alpha app id in `ios_app_ids`.
