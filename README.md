@@ -177,6 +177,7 @@ or iOS App Attest. It is disabled by default.
   and nothing is checked.
 - `monitor`: attestations are verified and logged (`event=attestation_ok`,
   `event=attestation_miss` with the platform and the reason), nothing is refused.
+  A malformed attestation counts as a missing one, here and under `enforced`.
 - `enforced`: sends without a valid attestation (old apps, devices that cannot
   attest, forged or reused proofs) together get `unattested_limit_per_hour` SMS
   per hour; above that they get `error:ratelimit`. Attested sends are unaffected.

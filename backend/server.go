@@ -32,8 +32,8 @@ const maxRequestBodyBytes = 4096
 
 // maxEmbeddedSendBodyBytes is the larger cap for the embedded send: an app
 // attestation (a base64 certificate chain or App Attest object) runs to
-// roughly 10 KiB.
-const maxEmbeddedSendBodyBytes = 32 * 1024
+// roughly 10 KiB, and to some 50 KiB under Google's ML-DSA-87 root.
+const maxEmbeddedSendBodyBytes = 128 * 1024
 
 // e164Pattern matches an E.164 phone number: a leading '+', a non-zero first
 // digit and up to 15 digits in total. https://en.wikipedia.org/wiki/E.164
@@ -230,8 +230,9 @@ type EmbeddedIssuance_SendSmsPayload struct {
 	// consulted when the proof of work is in monitor or enforced mode.
 	Altcha string `json:"altcha"`
 	// Attestation proves the request comes from the real Yivi app on a real
-	// device. Older apps do not send it.
-	Attestation *attestation.Attestation `json:"attestation"`
+	// device. Older apps do not send it. Kept raw, so that a malformed one
+	// counts as no valid attestation instead of failing the whole request.
+	Attestation json.RawMessage `json:"attestation,omitempty"`
 }
 
 // handleEmbeddedAltchaChallenge hands out an ALTCHA proof-of-work challenge for
@@ -283,6 +284,26 @@ func handleEmbeddedAttestationChallenge(state *ServerState, w http.ResponseWrite
 	if err := json.NewEncoder(w).Encode(challenge); err != nil {
 		slog.Error("failed to write body to http response", "error", err)
 	}
+}
+
+// verifyAttestation checks the raw "attestation" field. Whatever is wrong with
+// it, a panic in a certificate or CBOR parser included, comes back as an error:
+// it must never cost the user their SMS.
+func verifyAttestation(verifier attestation.Verifier, raw json.RawMessage, phone string) (platform string, err error) {
+	platform = "none"
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("attestation check panicked: %v", r)
+		}
+	}()
+
+	var a *attestation.Attestation
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return platform, fmt.Errorf("malformed attestation: %w", err)
+		}
+	}
+	return verifier.Verify(a, phone)
 }
 
 func handleEmbeddedIssuanceSendSms(state *ServerState, w http.ResponseWriter, r *http.Request) {
@@ -342,7 +363,7 @@ func handleEmbeddedIssuanceSendSms(state *ServerState, w http.ResponseWriter, r 
 	// share one small budget instead, so a script cannot send in bulk.
 	unattested := false
 	if state.attestationVerifier != nil {
-		platform, err := state.attestationVerifier.Verify(body.Attestation, body.PhoneNumber)
+		platform, err := verifyAttestation(state.attestationVerifier, body.Attestation, body.PhoneNumber)
 		if err != nil {
 			unattested = state.attestationEnforced
 			slog.Warn("no valid app attestation",

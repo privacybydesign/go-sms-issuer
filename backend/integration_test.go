@@ -356,13 +356,20 @@ func withAttestation(enforced bool, unattestedPerHour int) func(*ServerState) {
 }
 
 // embeddedSendStatus posts to the embedded endpoint, with an attestation the
-// size of a real one when attested is set.
+// size of an ML-DSA one, the largest there is, when attested is set.
 func embeddedSendStatus(t *testing.T, phone string, attested bool) int {
 	t.Helper()
 	payload := EmbeddedIssuance_SendSmsPayload{PhoneNumber: phone, Language: "en"}
 	if attested {
-		payload.Attestation = &attestation.Attestation{Challenge: "stub-challenge", AndroidCertChain: [][]byte{make([]byte, 6000)}}
+		var err error
+		payload.Attestation, err = json.Marshal(attestation.Attestation{Challenge: "stub-challenge", AndroidCertChain: [][]byte{make([]byte, 40000)}})
+		require.NoError(t, err)
 	}
+	return embeddedPayloadStatus(t, payload)
+}
+
+func embeddedPayloadStatus(t *testing.T, payload EmbeddedIssuance_SendSmsPayload) int {
+	t.Helper()
 	body, err := json.Marshal(payload)
 	require.NoError(t, err)
 	resp, err := http.Post("http://localhost:8081/api/embedded/send", "application/json", bytes.NewBuffer(body))
@@ -396,6 +403,38 @@ func TestEmbeddedAttestationMonitorRefusesNothing(t *testing.T) {
 
 	for _, phone := range []string{"+31612345671", "+31612345672", "+31612345673"} {
 		require.Equal(t, http.StatusOK, embeddedSendStatus(t, phone, false))
+	}
+}
+
+type panickingAttestation struct{ stubAttestation }
+
+func (panickingAttestation) Verify(*attestation.Attestation, string) (string, error) {
+	panic("parser bug")
+}
+
+func TestEmbeddedAttestationMonitorSurvivesBadAttestations(t *testing.T) {
+	// the real verifier, with a revocation list that was never fetched
+	real, err := attestation.New(attestation.Config{Secret: "test"}, altcha.NewInMemorySeenStore())
+	require.NoError(t, err)
+
+	for name, tt := range map[string]struct {
+		verifier    attestation.Verifier
+		attestation string
+	}{
+		"wrong type":      {real, `"text"`},
+		"invalid base64":  {real, `{"challenge": "x", "ios_attestation": "%%%"}`},
+		"null":            {real, `null`},
+		"junk":            {real, `{"challenge": "` + real.NewChallenge() + `", "ios_attestation": "AAAA"}`},
+		"panicking check": {panickingAttestation{}, `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := createAndStartTestServerWith(t, nil, true, func(state *ServerState) {
+				state.attestationVerifier = tt.verifier
+			})
+			defer stopServer(server)
+			require.Equal(t, http.StatusOK, embeddedPayloadStatus(t, EmbeddedIssuance_SendSmsPayload{
+				PhoneNumber: "+31612345671", Language: "en", Attestation: json.RawMessage(tt.attestation)}))
+		})
 	}
 }
 
