@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"go-sms-issuer/altcha"
-	"go-sms-issuer/attestation"
 	"go-sms-issuer/logging"
 	rate "go-sms-issuer/rate_limiter"
 	redis "go-sms-issuer/redis"
@@ -16,6 +15,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	attestation "github.com/privacybydesign/go-app-attestation"
 )
 
 type Config struct {
@@ -49,13 +50,20 @@ type Config struct {
 
 	// AttestationBackend selects the app attestation rollout state for the
 	// embedded endpoint: "disabled" (default), "monitor" or "enforced".
-	AttestationBackend string             `json:"attestation_backend,omitempty"`
-	AttestationConfig  attestation.Config `json:"attestation_config"`
+	AttestationBackend string            `json:"attestation_backend,omitempty"`
+	AttestationConfig  AttestationConfig `json:"attestation_config"`
 
 	// TrustedProxies lists CIDR ranges of reverse proxies allowed to set the
 	// X-Real-IP header. When empty, X-Real-IP is never trusted and the
 	// direct peer address is always used for rate limiting.
 	TrustedProxies []string `json:"trusted_proxies"`
+}
+
+type AttestationConfig struct {
+	attestation.Config
+	// UnattestedLimitPerHour is the number of SMS per hour that all requests
+	// without a valid attestation share once attestation is enforced.
+	UnattestedLimitPerHour int `json:"unattested_limit_per_hour"`
 }
 
 func main() {
@@ -418,7 +426,7 @@ func configureAttestation(config *Config, state *ServerState) error {
 	if err != nil {
 		return err
 	}
-	verifier, err := attestation.New(config.AttestationConfig, seenStore)
+	verifier, err := attestation.New(config.AttestationConfig.Config, seenStore)
 	if err != nil {
 		return err
 	}

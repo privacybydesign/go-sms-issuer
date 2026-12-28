@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"go-sms-issuer/altcha"
-	"go-sms-issuer/attestation"
 	rate "go-sms-issuer/rate_limiter"
 	turnstile "go-sms-issuer/turnstile"
 
 	altchalib "github.com/altcha-org/altcha-lib-go/v2"
+	attestation "github.com/privacybydesign/go-app-attestation"
 	"github.com/stretchr/testify/require"
 )
 
@@ -404,6 +404,15 @@ func TestEmbeddedAttestationMonitorRefusesNothing(t *testing.T) {
 	for _, phone := range []string{"+31612345671", "+31612345672", "+31612345673"} {
 		require.Equal(t, http.StatusOK, embeddedSendStatus(t, phone, false))
 	}
+}
+
+func TestAttestationConfigIsFlatJSON(t *testing.T) {
+	var config Config
+	require.NoError(t, json.Unmarshal([]byte(`{"attestation_config": {"secret": "s", "ios_app_ids": ["a"], "unattested_limit_per_hour": 20}}`), &config))
+	require.Equal(t, AttestationConfig{
+		Config:                 attestation.Config{Secret: "s", IOSAppIDs: []string{"a"}},
+		UnattestedLimitPerHour: 20,
+	}, config.AttestationConfig)
 }
 
 type panickingAttestation struct{ stubAttestation }

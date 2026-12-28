@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"go-sms-issuer/altcha"
-	"go-sms-issuer/attestation"
 	"go-sms-issuer/logging"
 	rate "go-sms-issuer/rate_limiter"
 	turnstile "go-sms-issuer/turnstile"
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	attestation "github.com/privacybydesign/go-app-attestation"
 )
 
 // maxRequestBodyBytes caps the number of bytes read from any request body.
