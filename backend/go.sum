@@ -210,8 +210,8 @@ github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZb
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/privacybydesign/gabi v0.0.0-20221212095008-68a086907750 h1:3RuYOQTlArQ6Uw2TgySusmZGluP+18WdQL56YSfkM3Q=
 github.com/privacybydesign/gabi v0.0.0-20221212095008-68a086907750/go.mod h1:QZI8hX8Ff2GfZ7UJuxyWw3nAGgt2s5+U4hxY6rmwQvs=
-github.com/privacybydesign/go-app-attestation v0.0.0-20261228131636-0a6a0b634ae9 h1:XCpjEOMcFQr4aQ3bfi7drQ+0qhUcRxAl5meyd0rgic0=
-github.com/privacybydesign/go-app-attestation v0.0.0-20261228131636-0a6a0b634ae9/go.mod h1:ATA6Su5u8r/94YWkScRdGwv2XUoMBmg17yIkZo6uZiA=
+github.com/privacybydesign/go-app-attestation v0.0.0-20261229151028-77f8f12ef883 h1:+ewRw7s1XIxTmETU5HGqmb5ET+K2OzOGpO5uMXxg4FE=
+github.com/privacybydesign/go-app-attestation v0.0.0-20261229151028-77f8f12ef883/go.mod h1:ATA6Su5u8r/94YWkScRdGwv2XUoMBmg17yIkZo6uZiA=
 github.com/privacybydesign/irmago v1.1.1 h1:o4r4LBQpn/668rRtnzCN1TePXgitCZNLvELpWQSb944=
 github.com/privacybydesign/irmago v1.1.1/go.mod h1:h8Cnwbfj8s5lKKIURMMVBsssKQtGjisant9+LewK0Lg=
 github.com/redis/go-redis/v9 v9.21.0 h1:FPBE4hhbAke+TLmcY3WkpbDffJEomdqPn3HYiqAtL9E=
