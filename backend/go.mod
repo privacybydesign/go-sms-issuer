@@ -7,7 +7,7 @@ require (
 	github.com/altcha-org/altcha-lib-go/v2 v2.0.0-20260715060947-e164166bd0a0
 	github.com/golang-jwt/jwt/v4 v4.5.2
 	github.com/gorilla/mux v1.8.1
-	github.com/privacybydesign/go-app-attestation v0.0.0-20261228131636-0a6a0b634ae9
+	github.com/privacybydesign/go-app-attestation v0.0.0-20261229151028-77f8f12ef883
 	github.com/privacybydesign/irmago v1.1.1
 	github.com/redis/go-redis/v9 v9.21.0
 	github.com/stretchr/testify v1.11.1

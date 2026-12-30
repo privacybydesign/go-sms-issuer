@@ -207,7 +207,10 @@ Only one of `android_cert_chain` and `ios_attestation` is set. On Android the
 device must have a locked bootloader and a verified OS, and no certificate in
 the chain may be on Google's revocation list, which the issuer fetches from
 `android.googleapis.com` (Android attestations fail until the first fetch). On
-iOS only the production App Attest environment is accepted.
+iOS only the production App Attest environment is accepted, and only builds from
+TestFlight or the App Store. An attestation that does not say how the app was
+distributed is judged on the environment alone; `event=ios_attestation_category`
+logs what it said, `-1` for nothing.
 
 A verified OS is the device maker's own, or another OS whose verified boot key
 is listed in `android_verified_boot_keys`: the device then reports a locked
@@ -223,12 +226,20 @@ the new key when it starts supporting a device:
 
 #### Testing with a debug build
 
-A debug build of the Yivi app can pass the check on staging. Never add a debug
-certificate to the production config: whoever holds that key can then pass off
-their own build as the real app.
+With `allow_debug_attestation` a debug build of the Yivi app can pass the check
+on staging. Leave it off in production: whoever holds a debug key can then pass
+off their own build as the real app.
 
-1. Get the SHA-256 of your own debug certificate and add it to
-   `android_signing_cert_sha256` in the staging config:
+```json
+"allow_debug_attestation": true,
+"android_debug_signing_certs": {
+    "alice": "<hex SHA-256 of Alice's debug certificate>"
+}
+```
+
+1. For Android, get the SHA-256 of your own debug certificate and add it under
+   your name to `android_debug_signing_certs` in the staging config. While
+   `allow_debug_attestation` is off, these certificates are ignored:
 
    ```bash
    keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep SHA256:
@@ -242,7 +253,5 @@ their own build as the real app.
 4. Look for `event=attestation_ok` in the issuer's log. In `monitor` the SMS
    arrives either way; `event=attestation_miss` gives the reason.
 
-On iOS a debug build gets a development App Attest key, which the issuer
-refuses. Set the entitlement
-`com.apple.developer.devicecheck.appattest-environment` to `production` in your
-local `Runner.entitlements`, and list the alpha app id in `ios_app_ids`.
+On iOS there is no certificate to add: sign the debug build with an Apple ID that
+is in our team, and list the alpha app id in `ios_app_ids`.

@@ -408,9 +408,12 @@ func TestEmbeddedAttestationMonitorRefusesNothing(t *testing.T) {
 
 func TestAttestationConfigIsFlatJSON(t *testing.T) {
 	var config Config
-	require.NoError(t, json.Unmarshal([]byte(`{"attestation_config": {"secret": "s", "ios_app_ids": ["a"], "unattested_limit_per_hour": 20}}`), &config))
+	require.NoError(t, json.Unmarshal([]byte(`{"attestation_config": {"secret": "s", "ios_app_ids": ["a"], "allow_debug_attestation": true, "android_debug_signing_certs": {"alice": "b"}, "unattested_limit_per_hour": 20}}`), &config))
 	require.Equal(t, AttestationConfig{
-		Config:                 attestation.Config{Secret: "s", IOSAppIDs: []string{"a"}},
+		Config: attestation.Config{
+			Secret: "s", IOSAppIDs: []string{"a"},
+			AllowDebugAttestation: true, AndroidDebugSigningCerts: map[string]string{"alice": "b"},
+		},
 		UnattestedLimitPerHour: 20,
 	}, config.AttestationConfig)
 }
